@@ -17,6 +17,7 @@ QQ 官方 SDK 的能力边界由平台决定，本库只做「可用、可扩展
 | 发送消息 | 单聊 `SendPrivateMessage`、群聊 `SendGroupMessage`，支持文本 / Markdown / 内嵌键盘 / 富媒体 / 图文卡片 |
 | 网关会话 | `WsSession`：Hello → Identify/Resume → 心跳 → 断线重连（指数退避）、按关闭码区分可否重试 |
 | 事件路由 | `Mux`：`On` / `OnGroupMessage` / `OnPrivateMessage` / `OnCommand`，命令参数解析、被动回复 `ctx.Reply` |
+| 素材管理 | `UploadImage`（prepare → PUT → complete）、`ListMediaImages`、`DeleteMediaImage`，用于 Markdown 图片引用 |
 | 一体化 | `Bot`：`NewBot(BotConfig{...}).Run()` 一行跑起来，信号退出、token 续期都由它管 |
 
 ## 安装
@@ -83,7 +84,8 @@ export QQ_BOT_CLIENT_SECRET=<你的 AppSecret>
 go run .
 ```
 
-仓库里的 [`example/ping`](example/ping) 就是这份代码，可以直接 `go run ./example/ping`。
+仓库里的 [`example/ping`](example/ping) 就是这份代码（另外每次 `ping` 只回一条 Markdown：
+`pong ![img](图片)`，演示 `UploadImage` 发图流程），可以直接 `go run ./example/ping`。
 
 `Bot` 内部依次完成：
 
@@ -166,6 +168,43 @@ _, err := client.SendGroupMessage(groupOpenID, goqqbot.SendGroupMessageRequest{
 
 主动消息不需要 `MsgID`，但受平台频控限制（且用户可以在客户端关闭「允许主动推送」）。
 
+## 上传图片素材（Markdown 引用）
+
+图片可以预先上传到平台，拿到 `qqbot-media://` 引用后写进 Markdown，不依赖公网图床。
+`UploadImage` 用 `io.Reader` 读入文件，内部跑完 `prepare` → `PUT` 预签名地址 → `complete` 三步：
+
+```go
+file, err := os.Open("kline.png")
+if err != nil {
+	return err
+}
+defer file.Close()
+
+image, err := bot.Client().UploadImage(ctx, file, goqqbot.ImageUploadOptions{
+	FileName: "kline.png", // 扩展名需与内容类型一致；留空则按内容类型推断
+})
+if err != nil {
+	return err
+}
+
+_, err = bot.Client().SendGroupMessage(groupOpenID, goqqbot.SendGroupMessageRequest{
+	MsgType: goqqbot.MessageTypeMarkdown,
+	Markdown: &goqqbot.MessageMarkdown{
+		Content: "![分时K线 #800px #400px](" + image.Url + ")",
+	},
+	MsgID:  eventID,
+	MsgSeq: 1,
+})
+```
+
+- 参数都是 struct：`ImageUploadOptions`、`PrepareImageUploadRequest`、`CompleteImageUploadRequest`
+- `io.Reader` 直接丢给 `UploadImage` 即可，内部会缓冲（prepare 需要 size / md5 / sha1）；
+  [`example/ping`](example/ping) 就是「下载图片 → 上传 → Markdown 引用」的完整可运行示例
+- 限制：单张 ≤ 10MB（`MaxImageSize`），仅 `png` / `jpeg` / `gif` / `webp`，单机器人默认 100 张
+- 有效期：平台按「每次被引用后顺延 90 天」滑动过期，`image.Lifetime()` 读取平台返回的 `ttl`；
+  平台没返回时回退到 `DefaultImageTTL`（10 分钟）
+- `ListMediaImages(ctx, cursor)` 分页查有效图片，`DeleteMediaImage(ctx, imageID)` 释放配额
+
 ## 不使用 Bot，自己组装
 
 需要自定义生命周期时，可以直接用 `QqBotClient` + `WsSession`：
@@ -243,7 +282,8 @@ gofmt -l .       # 检查格式
 
 - **被动回复有时效**：单聊 60 分钟 / 4 次，群聊 5 分钟 / 5 次，超时返回 `40034005`。
 - **消息去重**：同一 `msg_id` + `msg_seq` 重复发送会失败（`40054005`），多次回复请递增 `MsgSeq`。
-- **富媒体**：`msg_type=7` 需要先上传文件拿 `file_info`，本库暂未实现上传接口。
+- **富媒体**：`msg_type=7` 需要先上传文件拿 `file_info`（分片上传 / 整文件上传接口），本库暂未实现；
+  已实现的是 Markdown 图片素材（`UploadImage`）。
 - **Markdown**：`msg_type=2` 时 `content` 必须为空，两者互斥。
 - **频道功能**：未实现（子频道消息、频道私信等），如需可基于 `client.request` 扩展。
 

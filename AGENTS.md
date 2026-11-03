@@ -30,6 +30,7 @@ go-qq-bot/
 ├── client.go       # QqBotClient, request() helper, access token/gateway/message endpoints
 ├── message.go      # message request/response models (msg_type, markdown, keyboard, card, ...)
 ├── event.go        # message create event types and the parsed MessageEvent/MessageAuthor
+├── media.go        # material management: prepare/PUT/complete image upload, list, delete
 ├── mux.go          # Mux: routes events to On/OnGroupMessage/OnPrivateMessage/OnCommand handlers
 ├── model.go        # GetAppAccessTokenRequest/Response, GetWebsocketEndpointResponse, GetGatewayBotResponse
 ├── ws.go           # WsSession: gateway opcodes, intents, identify/resume, heartbeat, dispatch
@@ -37,6 +38,7 @@ go-qq-bot/
 ├── client_test.go  # httptest-based tests for the client and message endpoints
 ├── ws_test.go      # fake-gateway tests for identify, dispatch, resume and fatal close codes
 ├── mux_test.go     # command parsing and routing tests
+├── media_test.go   # upload flow, input validation and list/delete tests
 ├── example/ping/   # runnable bot: replies "pong" to "ping" in private and group chats
 ├── go.mod          # module github.com/libsilverwolf/go-qq-bot
 └── go.sum
@@ -46,6 +48,7 @@ go-qq-bot/
   `QqBotClient.request(path, body, method, response)`, which marshals the body
   to JSON, sets `Content-Type`/`Authorization`, and decodes into `response`.
   A path starting with `http` is used as an absolute URL (the token endpoint).
+  `requestContext(ctx, ...)` is the context-aware variant used by `media.go`.
 - `QqBotClient` carries its own `endpoint`, `tokenEndpoint` and `accessToken`,
   all guarded by a mutex so a session can refresh its token while running.
   Configure them with `SetEndpoint(url)`, `SetTokenEndpoint(url)` (both default
@@ -72,6 +75,12 @@ go-qq-bot/
   `MuxContext.Reply(content)` sends a passive reply with the injected client.
   `Dispatch` logs every received event (type/id/seq/data) at debug level; a nil
   `Logger` discards logs, `NewBot` fills it from `Bot.Logger`.
+- `media.go` wraps 素材管理: `UploadImage(ctx, io.Reader, ImageUploadOptions)` runs
+  prepare → PUT to the presigned URL → complete and returns a `qqbot-media://`
+  reference; `ListMediaImages` / `DeleteMediaImage` manage the quota. The reader
+  is buffered because prepare needs size, md5 and sha1; images are capped at
+  `MaxImageSize` (10MB) and the lifetime falls back to `DefaultImageTTL`
+  (10 minutes) when the platform reports none.
 - `event.go` parses message create payloads; `MuxContext.MessageEvent` is set for
   private, group-at and group messages, nil for other events.
 - `example/ping` is the reference usage: env credentials, token refresh,

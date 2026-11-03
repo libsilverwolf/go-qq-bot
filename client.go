@@ -2,6 +2,7 @@ package goqqbot
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -113,6 +114,12 @@ func (c *QqBotClient) baseURL() string {
 }
 
 func (c *QqBotClient) request(path string, body any, method string, response any) error {
+	return c.requestContext(context.Background(), path, body, method, response)
+}
+
+// requestContext is request with a caller supplied context, used by the calls
+// that stream data or may take longer, e.g. the material management upload.
+func (c *QqBotClient) requestContext(ctx context.Context, path string, body any, method string, response any) error {
 	var bodyBytes []byte
 	if body != nil {
 		var err error
@@ -126,7 +133,7 @@ func (c *QqBotClient) request(path string, body any, method string, response any
 		path = c.baseURL() + path
 	}
 
-	req, err := http.NewRequest(method, path, bytes.NewReader(bodyBytes))
+	req, err := http.NewRequestWithContext(ctx, method, path, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return err
 	}
