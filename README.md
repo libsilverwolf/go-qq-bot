@@ -13,7 +13,7 @@ QQ 官方 SDK 的能力边界由平台决定，本库只做「可用、可扩展
 
 | 能力 | 说明 |
 | --- | --- |
-| 访问令牌 | `GetAppAccessToken`，`Bot` 会自动在过期前续期 |
+| 访问令牌 | `GetAppAccessToken`，`Bot` 会按每次返回的 `expires_in` 在过期前续期 |
 | 发送消息 | 单聊 `SendPrivateMessage`、群聊 `SendGroupMessage`，支持文本 / Markdown / 内嵌键盘 / 富媒体 / 图文卡片 |
 | 网关会话 | `WsSession`：Hello → Identify/Resume → 心跳 → 断线重连（指数退避）、按关闭码区分可否重试 |
 | 事件路由 | `Mux`：`On` / `OnGroupMessage` / `OnPrivateMessage` / `OnCommand`，命令参数解析、被动回复 `ctx.Reply` |
@@ -89,7 +89,7 @@ go run .
 
 `Bot` 内部依次完成：
 
-1. 用 AppID / AppSecret 换取 `access_token`，并在过期前 1 分钟自动续期；
+1. 用 AppID / AppSecret 换取 `access_token`，并按**每次返回的** `expires_in` 在过期前 1 分钟自动续期（平台每次给的有效期可能不同，刷新失败或 token 尚未轮换时 1 分钟后重试）；
 2. 用 `IntentGroupAndC2C`（`1 << 25`）打开网关会话，订阅单聊与群聊事件；
 3. 把网关事件交给 `mux.EventHandler()` 分发，直到收到 `Ctrl+C` / `SIGTERM`（此时 `Run` 返回 `nil`）。
 

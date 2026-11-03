@@ -57,7 +57,10 @@ go-qq-bot/
   method, url, status, body and response.
 - `bot.go` is the entry point for downstream users: `NewBot(BotConfig{mux,
   appID, clientSecret})` fetches the access token, refreshes it before it
-  expires, and runs the gateway with `mux.EventHandler()`. `Run()` shuts down on
+  expires, and runs the gateway with `mux.EventHandler()`. The platform returns a
+  different `expires_in` on every call, so the next refresh is rescheduled from
+  the lifetime just received (a minute before expiry); a failed refresh, or one
+  that did not rotate the token, retries after a minute. `Run()` shuts down on
   SIGINT/SIGTERM, `RunContext(ctx)` takes a caller context. The bot logger is
   propagated to the mux when the mux has none.
 - `ws.go` is the gateway client: `Run(ctx)` dials, reads hello, identifies (or

@@ -12,8 +12,15 @@ import (
 	"time"
 )
 
-// tokenRefreshMargin renews the app access token this long before it expires.
-const tokenRefreshMargin = time.Minute
+const (
+	// tokenRefreshMargin renews the app access token this long before it expires.
+	tokenRefreshMargin = time.Minute
+	// tokenRetryDelay retries a failed refresh, or an unrotated token, after this.
+	tokenRetryDelay = time.Minute
+	// tokenMinRefreshDelay is the floor of the refresh delay, so a tiny or
+	// unknown lifetime cannot turn the loop into a busy request loop.
+	tokenMinRefreshDelay = time.Second
+)
 
 // BotConfig is what NewBot needs: the handlers and the bot credentials.
 //
@@ -171,34 +178,72 @@ func (b *Bot) refreshAccessToken() (time.Duration, error) {
 
 // refreshAccessTokenLoop renews the access token before it expires, so gateway
 // reconnects never authenticate with a stale token.
+//
+// The platform reports a different expires_in for every call, so the next
+// refresh is scheduled from the lifetime of the token just received rather than
+// from the first one. A failed refresh, or a call that did not rotate the token
+// (the platform only issues a new one shortly before expiry), retries after
+// tokenRetryDelay instead of waiting out a whole lifetime.
 func (b *Bot) refreshAccessTokenLoop(ctx context.Context, lifetime time.Duration) {
-	interval := lifetime - tokenRefreshMargin
-	if interval <= 0 {
-		interval = lifetime / 2
-	}
-	if interval <= 0 {
-		b.log().Warn("access token has no lifetime, token refresh disabled")
-
-		return
-	}
-
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	delay := tokenRefreshDelay(lifetime)
 
 	for {
-		select {
-		case <-ctx.Done():
+		if !waitContext(ctx, delay) {
 			return
-		case <-ticker.C:
-			next, err := b.refreshAccessToken()
-			if err != nil {
-				b.log().Error("refresh access token", "err", err)
-
-				continue
-			}
-
-			b.log().Info("access token refreshed", "expires_in", next)
 		}
+
+		previous := b.client.token()
+
+		lifetime, err := b.refreshAccessToken()
+		if err != nil {
+			b.log().Error("refresh access token", "err", err, "retry_in", tokenRetryDelay)
+
+			delay = tokenRetryDelay
+
+			continue
+		}
+
+		if b.client.token() == previous {
+			b.log().Warn("access token did not rotate yet", "retry_in", tokenRetryDelay)
+
+			delay = tokenRetryDelay
+
+			continue
+		}
+
+		delay = tokenRefreshDelay(lifetime)
+		b.log().Info("access token refreshed", "expires_in", lifetime, "next_refresh_in", delay)
+	}
+}
+
+// tokenRefreshDelay returns how long to wait before renewing the access token:
+// one minute before it expires, half of its lifetime for very short tokens, and
+// tokenRetryDelay when the lifetime is unknown.
+func tokenRefreshDelay(lifetime time.Duration) time.Duration {
+	delay := lifetime - tokenRefreshMargin
+	if delay <= 0 {
+		delay = lifetime / 2
+	}
+	if delay <= 0 {
+		delay = tokenRetryDelay
+	}
+	if delay < tokenMinRefreshDelay {
+		delay = tokenMinRefreshDelay
+	}
+
+	return delay
+}
+
+// waitContext waits for d, reporting false when ctx was cancelled first.
+func waitContext(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
 	}
 }
 
