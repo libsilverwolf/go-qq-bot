@@ -6,6 +6,7 @@ import (
 	"crypto/md5"
 	"crypto/sha1"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -97,11 +99,97 @@ type CompleteImageUploadRequest struct {
 	MD5      string `json:"md5"` // ETag returned by the upload, 32 hex characters
 }
 
+// decodePlatformInt64 turns a JSON number or a JSON string holding a number into
+// int64. The platform is not consistent here: the docs declare total as uint64
+// while the API answers "total":"0", so every numeric field of the material APIs
+// is decoded leniently.
+func decodePlatformInt64(raw json.RawMessage) (int64, error) {
+	value := strings.TrimSpace(string(raw))
+	if value == "" || value == "null" {
+		return 0, nil
+	}
+
+	value = strings.Trim(value, `"`)
+	if value == "" {
+		return 0, nil
+	}
+
+	parsed, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("media: decode int64 from %q: %w", value, err)
+	}
+
+	return parsed, nil
+}
+
+// mediaImageJSON is MediaImage with its numeric fields left raw, because they
+// may arrive as numbers or as quoted numbers.
+type mediaImageJSON struct {
+	ImageID    string          `json:"image_id"`
+	Url        string          `json:"url"`
+	TTL        json.RawMessage `json:"ttl"`
+	PreviewUrl string          `json:"preview_url"`
+	FileName   string          `json:"file_name"`
+	CreatedAt  json.RawMessage `json:"created_at"`
+	ExpiresAt  json.RawMessage `json:"expires_at"`
+}
+
+// UnmarshalJSON accepts ttl, created_at and expires_at as numbers or as quoted
+// numbers.
+func (img *MediaImage) UnmarshalJSON(data []byte) error {
+	var raw mediaImageJSON
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+
+	var err error
+	if img.TTL, err = decodePlatformInt64(raw.TTL); err != nil {
+		return err
+	}
+	if img.CreatedAt, err = decodePlatformInt64(raw.CreatedAt); err != nil {
+		return err
+	}
+	if img.ExpiresAt, err = decodePlatformInt64(raw.ExpiresAt); err != nil {
+		return err
+	}
+
+	img.ImageID = raw.ImageID
+	img.Url = raw.Url
+	img.PreviewUrl = raw.PreviewUrl
+	img.FileName = raw.FileName
+
+	return nil
+}
+
 // ListMediaImagesResponse is the result of GET /v2/media-images.
 type ListMediaImagesResponse struct {
 	Images     []MediaImage `json:"images"`
 	NextCursor string       `json:"next_cursor"` // empty on the last page
 	Total      int64        `json:"total"`
+}
+
+// UnmarshalJSON accepts total as a number or as a quoted number, because the
+// platform answers "total":"0" while the docs declare uint64.
+func (r *ListMediaImagesResponse) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Images     []MediaImage    `json:"images"`
+		NextCursor string          `json:"next_cursor"`
+		Total      json.RawMessage `json:"total"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+
+	total, err := decodePlatformInt64(raw.Total)
+	if err != nil {
+		return err
+	}
+
+	r.Images = raw.Images
+	r.NextCursor = raw.NextCursor
+	r.Total = total
+
+	return nil
 }
 
 // PrepareImageUpload registers an image upload, the first step of the

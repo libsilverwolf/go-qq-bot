@@ -324,3 +324,94 @@ func TestMediaImageLifetime(t *testing.T) {
 		t.Errorf("DefaultImageTTL = %v, want 10m", DefaultImageTTL)
 	}
 }
+
+func TestListMediaImagesResponseDecodesQuotedNumbers(t *testing.T) {
+	// The platform answers total as a quoted number and mixes quoted and plain
+	// numbers for the per image timestamps.
+	const body = `{
+		"total": "2",
+		"next_cursor": "cursor-1",
+		"images": [
+			{
+				"image_id": "1",
+				"url": "qqbot-media://image/v1/a",
+				"file_name": "a.png",
+				"created_at": "1792051409",
+				"expires_at": "1792656210"
+			},
+			{
+				"image_id": "2",
+				"url": "qqbot-media://image/v1/b",
+				"created_at": 1792051409,
+				"expires_at": 1799656210,
+				"ttl": "7776000"
+			}
+		]
+	}`
+
+	var resp ListMediaImagesResponse
+	if err := json.Unmarshal([]byte(body), &resp); err != nil {
+		t.Fatalf("decode list response: %v", err)
+	}
+
+	if resp.Total != 2 {
+		t.Errorf("Total = %d, want 2", resp.Total)
+	}
+	if resp.NextCursor != "cursor-1" {
+		t.Errorf("NextCursor = %q, want cursor-1", resp.NextCursor)
+	}
+	if len(resp.Images) != 2 {
+		t.Fatalf("len(Images) = %d, want 2", len(resp.Images))
+	}
+
+	first := resp.Images[0]
+	if first.CreatedAt != 1792051409 {
+		t.Errorf("Images[0].CreatedAt = %d, want 1792051409", first.CreatedAt)
+	}
+	if first.ExpiresAt != 1792656210 {
+		t.Errorf("Images[0].ExpiresAt = %d, want 1792656210", first.ExpiresAt)
+	}
+	if want := time.Duration(1792656210-1792051409) * time.Second; first.Lifetime() != want {
+		t.Errorf("Images[0].Lifetime() = %v, want %v", first.Lifetime(), want)
+	}
+
+	second := resp.Images[1]
+	if second.TTL != 7776000 {
+		t.Errorf("Images[1].TTL = %d, want 7776000", second.TTL)
+	}
+	if want := time.Duration(7776000) * time.Second; second.Lifetime() != want {
+		t.Errorf("Images[1].Lifetime() = %v, want %v", second.Lifetime(), want)
+	}
+}
+
+func TestListMediaImagesResponseRejectsBadNumbers(t *testing.T) {
+	var resp ListMediaImagesResponse
+	err := json.Unmarshal([]byte(`{"total":"abc","images":[]}`), &resp)
+	if err == nil {
+		t.Fatal("decode total \"abc\" = nil error, want a decode error")
+	}
+	if !strings.Contains(err.Error(), "abc") {
+		t.Errorf("error = %v, want it to mention the offending value", err)
+	}
+}
+
+func TestMediaImageDecodesCompleteResponse(t *testing.T) {
+	const body = `{
+		"image_id": "102083127_3f9a1c4b7d2e8065",
+		"url": "qqbot-media://image/v1/token",
+		"ttl": 7776000,
+		"preview_url": "https://example.com/p.png"
+	}`
+
+	var img MediaImage
+	if err := json.Unmarshal([]byte(body), &img); err != nil {
+		t.Fatalf("decode media image: %v", err)
+	}
+
+	if img.ImageID != "102083127_3f9a1c4b7d2e8065" || img.TTL != 7776000 || img.PreviewUrl != "https://example.com/p.png" {
+		t.Errorf("decoded image = %+v", img)
+	}
+	if want := time.Duration(7776000) * time.Second; img.Lifetime() != want {
+		t.Errorf("Lifetime() = %v, want %v", img.Lifetime(), want)
+	}
+}
